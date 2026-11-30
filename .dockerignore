@@ -1,0 +1,5 @@
+.git
+build-mac
+build-web
+dist
+.DS_Store
