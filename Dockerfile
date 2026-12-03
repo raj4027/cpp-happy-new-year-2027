@@ -33,6 +33,7 @@ RUN cp build-web/dist/hny2027.js dist/
 
 RUN cp build-web/dist/hny2027.wasm dist/
 
+RUN cp build-web/dist/hny2027.data dist/
+
 # Copy generated website to mounted output directory
 CMD ["sh", "-c", "mkdir -p /out && cp -a /project/dist/. /out/"]
-

@@ -1,18 +1,30 @@
 
 #include "raylib.h"
+#include "rlgl.h"
 
 #if defined(PLATFORM_WEB)
 #include <emscripten/emscripten.h>
 #endif
 
 #include <cmath>
-#include <cstdlib>
 
-constexpr int SCREEN_WIDTH = 1280;
-constexpr int SCREEN_HEIGHT = 720;
+constexpr int WIDTH = 1280;
+constexpr int HEIGHT = 720;
 
-constexpr int MAX_PARTICLES = 450;
-constexpr int STAR_COUNT = 100;
+constexpr int MAX_PARTICLES = 1000;
+constexpr int MAX_ROCKETS = 8;
+constexpr int STAR_COUNT = 180;
+
+constexpr float PI_VALUE = 3.14159265f;
+constexpr float COUNTDOWN_DURATION = 10.0f;
+constexpr float FINALE_DURATION = 6.0f;
+
+enum class FireworkPattern
+{
+    SPHERE,
+    RING,
+    STAR
+};
 
 struct Particle
 {
@@ -20,7 +32,19 @@ struct Particle
     Vector3 velocity;
     float life;
     float maxLife;
+    float size;
     Color color;
+    bool active;
+};
+
+struct Rocket
+{
+    Vector3 position;
+    float targetHeight;
+    float speed;
+    Color color;
+    int paletteIndex;
+    FireworkPattern pattern;
     bool active;
 };
 
@@ -28,57 +52,188 @@ struct Star
 {
     Vector3 position;
     float size;
+    float phase;
 };
 
 static Camera3D camera = {};
+
 static Particle particles[MAX_PARTICLES] = {};
+static Rocket rockets[MAX_ROCKETS] = {};
 static Star stars[STAR_COUNT] = {};
 
 static float elapsed = 0.0f;
-static float nextFirework = 0.0f;
+static float nextLaunch = COUNTDOWN_DURATION;
 
-// 5 x 7 bitmap digits
-const int DIGITS[10][7] =
+static bool finaleStarted = false;
+static bool paused = false;
+
+// Audio resources
+static Sound rocketSound = {};
+static Sound explosionSound = {};
+static Music backgroundMusic = {};
+
+static bool audioDeviceReady = false;
+static bool rocketSoundReady = false;
+static bool explosionSoundReady = false;
+static bool backgroundMusicReady = false;
+
+static bool audioEnabled = false;
+static bool musicPaused = false;
+
+static const Color FIREWORK_COLORS[] =
 {
-    {31, 17, 17, 17, 17, 17, 31}, // 0
-    {4, 12, 4, 4, 4, 4, 14},      // 1
-    {31, 1, 1, 31, 16, 16, 31},   // 2
-    {31, 1, 1, 15, 1, 1, 31},     // 3
-    {17, 17, 17, 31, 1, 1, 1},    // 4
-    {31, 16, 16, 31, 1, 1, 31},   // 5
-    {31, 16, 16, 31, 17, 17, 31}, // 6
-    {31, 1, 2, 4, 8, 8, 8},       // 7
-    {31, 17, 17, 31, 17, 17, 31}, // 8
-    {31, 17, 17, 31, 1, 1, 31}    // 9
+    GOLD,
+    ORANGE,
+    RED,
+    PINK,
+    SKYBLUE,
+    LIME,
+    VIOLET,
+    YELLOW,
+    MAGENTA,
+    GREEN,
+    WHITE,
+    {0, 220, 255, 255}
 };
+
+constexpr int COLOR_COUNT = 12;
+
+// 5 x 7 digit font
+static const int DIGITS[10][7] =
+{
+    {31,17,17,17,17,17,31},
+    {4,12,4,4,4,4,14},
+    {31,1,1,31,16,16,31},
+    {31,1,1,15,1,1,31},
+    {17,17,17,31,1,1,1},
+    {31,16,16,31,1,1,31},
+    {31,16,16,31,17,17,31},
+    {31,1,2,4,8,8,8},
+    {31,17,17,31,17,17,31},
+    {31,17,17,31,1,1,31}
+};
+
+void InitializeCamera()
+{
+    camera.position = {0.0f, 4.0f, 15.0f};
+    camera.target = {0.0f, 2.0f, 0.0f};
+    camera.up = {0.0f, 1.0f, 0.0f};
+    camera.fovy = 45.0f;
+    camera.projection = CAMERA_PERSPECTIVE;
+}
 
 void InitializeStars()
 {
     for (int i = 0; i < STAR_COUNT; i++)
     {
         stars[i].position = {
-            (float)GetRandomValue(-15, 15),
-            (float)GetRandomValue(-5, 12),
-            (float)GetRandomValue(-10, -2)
+            (float)GetRandomValue(-18, 18),
+            (float)GetRandomValue(-4, 14),
+            (float)GetRandomValue(-12, -5)
         };
 
-        stars[i].size = GetRandomValue(2, 5) / 100.0f;
+        stars[i].size =
+            GetRandomValue(2, 6) / 100.0f;
+
+        stars[i].phase =
+            GetRandomValue(0, 628) / 100.0f;
     }
 }
 
-void InitializeCamera()
+// Initialize audio resources
+void InitializeAudio()
 {
-    camera.position = { 0.0f, 3.0f, 13.0f };
-    camera.target = { 0.0f, 1.0f, 0.0f };
-    camera.up = { 0.0f, 1.0f, 0.0f };
-    camera.fovy = 45.0f;
-    camera.projection = CAMERA_PERSPECTIVE;
+    InitAudioDevice();
+
+    audioDeviceReady = IsAudioDeviceReady();
+
+    if (!audioDeviceReady)
+    {
+        TraceLog(LOG_WARNING, "Audio device is not available");
+        return;
+    }
+
+    rocketSound = LoadSound("assets/audio/rocket.wav");
+    explosionSound = LoadSound("assets/audio/explosion.wav");
+    backgroundMusic = LoadMusicStream("assets/audio/background.wav");
+
+    // Raylib compatibility:
+    // Check frameCount instead of IsSoundReady/IsMusicReady.
+    rocketSoundReady = rocketSound.frameCount > 0;
+    explosionSoundReady = explosionSound.frameCount > 0;
+    backgroundMusicReady = backgroundMusic.frameCount > 0;
+
+    if (rocketSoundReady)
+    {
+        SetSoundVolume(rocketSound, 0.45f);
+    }
+
+    if (explosionSoundReady)
+    {
+        SetSoundVolume(explosionSound, 0.65f);
+    }
+
+    if (backgroundMusicReady)
+    {
+        SetMusicVolume(backgroundMusic, 0.35f);
+    }
+
+    TraceLog(
+        LOG_INFO,
+        "Audio device: %s",
+        audioDeviceReady ? "Ready" : "Unavailable"
+    );
+
+    TraceLog(
+        LOG_INFO,
+        "Rocket sound: %s",
+        rocketSoundReady ? "Loaded" : "Unavailable"
+    );
+
+    TraceLog(
+        LOG_INFO,
+        "Explosion sound: %s",
+        explosionSoundReady ? "Loaded" : "Unavailable"
+    );
+
+    TraceLog(
+        LOG_INFO,
+        "Background music: %s",
+        backgroundMusicReady ? "Loaded" : "Unavailable"
+    );
 }
 
+// Enable or disable audio
+void ToggleAudio()
+{
+    if (!audioDeviceReady)
+        return;
+
+    audioEnabled = !audioEnabled;
+
+    if (audioEnabled)
+    {
+        if (backgroundMusicReady)
+        {
+            PlayMusicStream(backgroundMusic);
+            musicPaused = false;
+        }
+    }
+    else
+    {
+        if (backgroundMusicReady)
+        {
+            StopMusicStream(backgroundMusic);
+            musicPaused = false;
+        }
+    }
+}
+
+// Draw one 3D voxel-style digit
 void DrawDigit3D(int digit, float offsetX)
 {
-    const float cell = 0.24f;
-    const float depth = 0.22f;
+    const float cell = 0.22f;
+    const float depth = 0.42f;
 
     for (int row = 0; row < 7; row++)
     {
@@ -87,139 +242,321 @@ void DrawDigit3D(int digit, float offsetX)
             if (DIGITS[digit][row] & (1 << (4 - col)))
             {
                 float x = offsetX + col * cell;
-                float y = 3.0f - row * cell;
+                float y = 3.35f - row * cell;
 
-                Vector3 position = {
-                    x, y, 0.0f
-                };
+                Vector3 position = {x, y, 0.0f};
 
                 DrawCube(
                     position,
-                    cell * 0.92f,
-                    cell * 0.92f,
+                    cell * 0.94f,
+                    cell * 0.94f,
                     depth,
                     GOLD
                 );
 
+                Vector3 front = {
+                    x, y, depth / 2.0f + 0.025f
+                };
+
+                DrawCube(
+                    front,
+                    cell * 0.84f,
+                    cell * 0.84f,
+                    0.05f,
+                    YELLOW
+                );
+
                 DrawCubeWires(
                     position,
-                    cell * 0.92f,
-                    cell * 0.92f,
+                    cell * 0.94f,
+                    cell * 0.94f,
                     depth,
-                    YELLOW
+                    ORANGE
                 );
             }
         }
     }
 }
 
+// Draw rotating 2027
 void DrawYear()
 {
-    const int year[] = { 2, 0, 2, 7 };
+    const int year[] = {2, 0, 2, 7};
+
+    const float cell = 0.22f;
+    const float digitWidth = 5.0f * cell;
+    const float spacing = 0.32f;
+
+    float totalWidth =
+        4.0f * digitWidth + 3.0f * spacing;
+
+    float startX = -totalWidth / 2.0f;
+
+    rlPushMatrix();
+
+    rlTranslatef(0.0f, -2.69f, 0.0f);
+
+    rlRotatef(
+        sinf(elapsed * 0.65f) * 12.0f,
+        0.0f, 0.0f, 1.0f
+    );
+
+    rlRotatef(
+        elapsed * 22.0f,
+        0.0f, 1.0f, 0.0f
+    );
+
+    rlTranslatef(0.0f, 2.69f, 0.0f);
 
     for (int i = 0; i < 4; i++)
     {
-        DrawDigit3D(year[i], -2.65f + i * 1.55f);
+        DrawDigit3D(
+            year[i],
+            startX + i * (digitWidth + spacing)
+        );
     }
+
+    rlPopMatrix();
 }
 
-void CreateFirework()
+// Launch a rocket
+void LaunchRocket()
 {
-    const Color colors[] = {
-        GOLD,
-        ORANGE,
-        SKYBLUE,
-        PINK,
-        RED,
-        LIME
-    };
-
-    Vector3 center = {
-        (float)GetRandomValue(-6, 6),
-        (float)GetRandomValue(4, 9),
-        (float)GetRandomValue(-2, 2)
-    };
-
-    Color color = colors[GetRandomValue(0, 5)];
-
-    for (int i = 0; i < MAX_PARTICLES; i++)
+    for (int i = 0; i < MAX_ROCKETS; i++)
     {
-        if (!particles[i].active)
+        if (!rockets[i].active)
         {
-            float angle =
-                GetRandomValue(0, 628) / 100.0f;
+            Rocket& r = rockets[i];
 
-            float elevation =
-                GetRandomValue(-100, 100) / 100.0f;
-
-            float speed =
-                GetRandomValue(20, 65) / 10.0f;
-
-            particles[i].position = center;
-
-            particles[i].velocity = {
-                cosf(angle) * speed,
-                elevation * speed,
-                sinf(angle) * speed
+            r.position = {
+                (float)GetRandomValue(-7, 7),
+                0.0f,
+                (float)GetRandomValue(-3, 3)
             };
 
-            particles[i].life = 2.0f;
-            particles[i].maxLife = 2.0f;
-            particles[i].color = color;
-            particles[i].active = true;
+            r.targetHeight =
+                (float)GetRandomValue(5, 10);
+
+            r.speed =
+                (float)GetRandomValue(65, 95) / 10.0f;
+
+            r.paletteIndex =
+                GetRandomValue(0, COLOR_COUNT - 1);
+
+            r.color = FIREWORK_COLORS[r.paletteIndex];
+
+            r.pattern = static_cast<FireworkPattern>(
+                GetRandomValue(0, 2)
+            );
+
+            r.active = true;
+
+            if (audioEnabled && rocketSoundReady)
+            {
+                PlaySound(rocketSound);
+            }
+
+            break;
         }
     }
 }
 
-void UpdateFireworks(float delta)
+// Generate sphere, ring or starburst particles
+void ExplodeFirework(
+    Vector3 center,
+    int paletteIndex,
+    FireworkPattern pattern
+)
 {
+    if (audioEnabled && explosionSoundReady)
+    {
+        PlaySound(explosionSound);
+    }
+
+    int created = 0;
+
     for (int i = 0; i < MAX_PARTICLES; i++)
     {
         if (particles[i].active)
+            continue;
+
+        float theta =
+            GetRandomValue(0, 628) / 100.0f;
+
+        float vertical =
+            GetRandomValue(-100, 100) / 100.0f;
+
+        if (pattern == FireworkPattern::RING)
         {
-            Particle& p = particles[i];
-
-            p.position.x += p.velocity.x * delta;
-            p.position.y += p.velocity.y * delta;
-            p.position.z += p.velocity.z * delta;
-
-            p.velocity.y -= 2.5f * delta;
-
-            p.life -= delta;
-
-            if (p.life <= 0.0f)
-            {
-                p.active = false;
-            }
+            vertical =
+                GetRandomValue(-8, 8) / 100.0f;
         }
-    }
+        else if (pattern == FireworkPattern::STAR)
+        {
+            float sector = PI_VALUE / 4.0f;
 
-    if (elapsed >= nextFirework)
-    {
-        CreateFirework();
-        nextFirework = elapsed + 1.5f;
+            theta =
+                roundf(theta / sector) * sector
+                + GetRandomValue(-12, 12) / 100.0f;
+
+            vertical =
+                GetRandomValue(-65, 65) / 100.0f;
+        }
+
+        float horizontal =
+            sqrtf(1.0f - vertical * vertical);
+
+        float speed =
+            GetRandomValue(25, 75) / 10.0f;
+
+        Particle& p = particles[i];
+
+        p.position = center;
+
+        p.velocity = {
+            cosf(theta) * horizontal * speed,
+            vertical * speed,
+            sinf(theta) * horizontal * speed
+        };
+
+        p.life =
+            GetRandomValue(18, 35) / 10.0f;
+
+        p.maxLife = p.life;
+
+        p.size =
+            GetRandomValue(3, 9) / 100.0f;
+
+        int colorIndex =
+            (paletteIndex + created / 14) % COLOR_COUNT;
+
+        p.color = FIREWORK_COLORS[colorIndex];
+
+        p.active = true;
+
+        created++;
+
+        if (created >= 125)
+            break;
     }
 }
 
-void DrawFireworks()
+// Start the grand finale
+void StartGrandFinale()
 {
+    ExplodeFirework(
+        {-4.5f, 7.0f, 0.0f},
+        0,
+        FireworkPattern::STAR
+    );
+
+    ExplodeFirework(
+        {0.0f, 9.0f, -1.0f},
+        7,
+        FireworkPattern::RING
+    );
+
+    ExplodeFirework(
+        {4.5f, 7.0f, 0.0f},
+        4,
+        FireworkPattern::SPHERE
+    );
+
+    finaleStarted = true;
+}
+
+// Restart countdown and clear fireworks
+void RestartCelebration()
+{
+    elapsed = 0.0f;
+    nextLaunch = COUNTDOWN_DURATION;
+
+    finaleStarted = false;
+    paused = false;
+
     for (int i = 0; i < MAX_PARTICLES; i++)
     {
-        const Particle& p = particles[i];
+        particles[i].active = false;
+    }
 
-        if (p.active)
+    for (int i = 0; i < MAX_ROCKETS; i++)
+    {
+        rockets[i].active = false;
+    }
+}
+
+// Update rockets and particles
+void UpdateFireworks(float delta)
+{
+    if (elapsed >= COUNTDOWN_DURATION && !finaleStarted)
+    {
+        StartGrandFinale();
+        nextLaunch = elapsed + 0.25f;
+    }
+
+    for (int i = 0; i < MAX_ROCKETS; i++)
+    {
+        Rocket& r = rockets[i];
+
+        if (!r.active)
+            continue;
+
+        r.position.y += r.speed * delta;
+
+        if (r.position.y >= r.targetHeight)
         {
-            float alpha = p.life / p.maxLife;
-
-            Color color = p.color;
-            color.a = (unsigned char)(255 * alpha);
-
-            DrawSphere(
-                p.position,
-                0.055f,
-                color
+            ExplodeFirework(
+                r.position,
+                r.paletteIndex,
+                r.pattern
             );
+
+            r.active = false;
         }
+    }
+
+    for (int i = 0; i < MAX_PARTICLES; i++)
+    {
+        Particle& p = particles[i];
+
+        if (!p.active)
+            continue;
+
+        p.position.x += p.velocity.x * delta;
+        p.position.y += p.velocity.y * delta;
+        p.position.z += p.velocity.z * delta;
+
+        p.velocity.y -= 2.8f * delta;
+
+        p.velocity.x *= 0.99f;
+        p.velocity.z *= 0.99f;
+
+        p.life -= delta;
+
+        if (p.life <= 0.0f)
+        {
+            p.active = false;
+        }
+    }
+
+    if (elapsed >= COUNTDOWN_DURATION &&
+        elapsed >= nextLaunch)
+    {
+        LaunchRocket();
+
+        float interval;
+
+        if (elapsed < COUNTDOWN_DURATION + FINALE_DURATION)
+        {
+            interval = 0.35f;
+        }
+        else
+        {
+            interval =
+                GetRandomValue(8, 15) / 10.0f;
+        }
+
+        nextLaunch = elapsed + interval;
     }
 }
 
@@ -227,67 +564,420 @@ void DrawStars()
 {
     for (int i = 0; i < STAR_COUNT; i++)
     {
+        float brightness =
+            0.5f + 0.5f * sinf(
+                elapsed * 2.0f + stars[i].phase
+            );
+
+        unsigned char alpha =
+            (unsigned char)(100 + brightness * 155);
+
+        Color color = WHITE;
+        color.a = alpha;
+
         DrawSphere(
             stars[i].position,
             stars[i].size,
-            WHITE
+            color
         );
     }
 }
 
+void DrawRockets()
+{
+    for (int i = 0; i < MAX_ROCKETS; i++)
+    {
+        if (!rockets[i].active)
+            continue;
+
+        Rocket& r = rockets[i];
+
+        DrawSphere(
+            r.position,
+            0.12f,
+            WHITE
+        );
+
+        Vector3 trail = r.position;
+        trail.y -= 0.3f;
+
+        DrawSphere(
+            trail,
+            0.08f,
+            r.color
+        );
+    }
+}
+
+void DrawParticles()
+{
+    BeginBlendMode(BLEND_ADDITIVE);
+
+    for (int i = 0; i < MAX_PARTICLES; i++)
+    {
+        const Particle& p = particles[i];
+
+        if (!p.active)
+            continue;
+
+        float fade = p.life / p.maxLife;
+
+        Color color = p.color;
+        color.a = (unsigned char)(255.0f * fade);
+
+        DrawSphere(
+            p.position,
+            p.size * 2.5f,
+            Fade(color, 0.20f)
+        );
+
+        DrawSphere(
+            p.position,
+            p.size,
+            color
+        );
+    }
+
+    EndBlendMode();
+}
+
+// Centered 2D text
+void DrawCenteredText(
+    const char* message,
+    int y,
+    int fontSize,
+    Color color
+)
+{
+    int textWidth = MeasureText(message, fontSize);
+
+    DrawText(
+        message,
+        (WIDTH - textWidth) / 2,
+        y,
+        fontSize,
+        color
+    );
+}
+
+void DrawCountdown()
+{
+    if (elapsed < COUNTDOWN_DURATION)
+    {
+        int remaining =
+            (int)ceilf(COUNTDOWN_DURATION - elapsed);
+
+        DrawCenteredText(
+            "GET READY!",
+            200,
+            30,
+            SKYBLUE
+        );
+
+        DrawCenteredText(
+            TextFormat("%d", remaining),
+            245,
+            100,
+            GOLD
+        );
+    }
+    else if (elapsed < COUNTDOWN_DURATION + 2.0f)
+    {
+        DrawCenteredText(
+            "HAPPY NEW YEAR!",
+            210,
+            55,
+            YELLOW
+        );
+    }
+}
+
+// Draw interactive button
+void DrawControlButton(
+    Rectangle bounds,
+    const char* label,
+    Color color
+)
+{
+    DrawRectangleRounded(
+        bounds,
+        0.25f,
+        8,
+        color
+    );
+
+    DrawRectangleLinesEx(
+        bounds,
+        2.0f,
+        GOLD
+    );
+
+    int fontSize = 16;
+    int textWidth = MeasureText(label, fontSize);
+
+    DrawText(
+        label,
+        (int)(bounds.x + (bounds.width - textWidth) / 2),
+        (int)(bounds.y + (bounds.height - fontSize) / 2),
+        fontSize,
+        WHITE
+    );
+}
+
+// Draw all buttons
+void DrawControls()
+{
+    DrawControlButton(
+        {790, 20, 100, 42},
+        paused ? "RESUME" : "PAUSE",
+        DARKBLUE
+    );
+
+    DrawControlButton(
+        {900, 20, 100, 42},
+        "RESTART",
+        MAROON
+    );
+
+    DrawControlButton(
+        {1010, 20, 125, 42},
+        "FULLSCREEN",
+        DARKGREEN
+    );
+
+    DrawControlButton(
+        {1145, 20, 120, 42},
+        audioEnabled ? "SOUND ON" : "SOUND OFF",
+        audioEnabled ? DARKGREEN : DARKGRAY
+    );
+}
+
+// Handle keyboard and mouse controls
+void HandleControls()
+{
+    Rectangle pauseButton = {790, 20, 100, 42};
+    Rectangle restartButton = {900, 20, 100, 42};
+    Rectangle fullscreenButton = {1010, 20, 125, 42};
+    Rectangle soundButton = {1145, 20, 120, 42};
+
+    Vector2 mouse = GetMousePosition();
+
+    if (IsKeyPressed(KEY_SPACE) || IsKeyPressed(KEY_P))
+    {
+        paused = !paused;
+    }
+
+    if (IsKeyPressed(KEY_R))
+    {
+        RestartCelebration();
+    }
+
+    if (IsKeyPressed(KEY_F))
+    {
+        ToggleFullscreen();
+    }
+
+    if (IsKeyPressed(KEY_M))
+    {
+        ToggleAudio();
+    }
+
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
+    {
+        if (CheckCollisionPointRec(mouse, pauseButton))
+        {
+            paused = !paused;
+        }
+        else if (CheckCollisionPointRec(mouse, restartButton))
+        {
+            RestartCelebration();
+        }
+        else if (CheckCollisionPointRec(mouse, fullscreenButton))
+        {
+            ToggleFullscreen();
+        }
+        else if (CheckCollisionPointRec(mouse, soundButton))
+        {
+            ToggleAudio();
+        }
+    }
+}
+
+// Update background music
+void UpdateAudio()
+{
+    if (!audioEnabled || !audioDeviceReady || !backgroundMusicReady)
+        return;
+
+    if (paused)
+    {
+        if (!musicPaused)
+        {
+            PauseMusicStream(backgroundMusic);
+            musicPaused = true;
+        }
+    }
+    else
+    {
+        if (musicPaused)
+        {
+            ResumeMusicStream(backgroundMusic);
+            musicPaused = false;
+        }
+
+        UpdateMusicStream(backgroundMusic);
+    }
+}
+
+// Draw complete celebration
+void DrawCelebration()
+{
+    BeginMode3D(camera);
+
+    DrawStars();
+    DrawYear();
+    DrawRockets();
+    DrawParticles();
+
+    EndMode3D();
+
+    DrawCountdown();
+
+    DrawCenteredText(
+        "HAPPY NEW YEAR",
+        550,
+        48,
+        GOLD
+    );
+
+    DrawCenteredText(
+        "2027",
+        605,
+        45,
+        YELLOW
+    );
+
+    DrawCenteredText(
+        "LET THE CELEBRATION BEGIN!",
+        655,
+        18,
+        WHITE
+    );
+
+    DrawControls();
+
+    DrawText(
+        "SPACE/P: PAUSE   R: RESTART   F: FULLSCREEN   M: SOUND",
+        20,
+        695,
+        15,
+        LIGHTGRAY
+    );
+
+    DrawFPS(10, 10);
+}
+
 void Initialize()
 {
+    SetRandomSeed(2027);
+
     InitWindow(
-        SCREEN_WIDTH,
-        SCREEN_HEIGHT,
-        "Happy New Year 2027"
+        WIDTH,
+        HEIGHT,
+        "Happy New Year 2027 - Interactive Celebration"
     );
 
     SetTargetFPS(60);
 
     InitializeCamera();
     InitializeStars();
+    InitializeAudio();
+
+    nextLaunch = COUNTDOWN_DURATION;
 }
 
+// Main update and drawing function
 void UpdateDrawFrame()
 {
+    HandleControls();
+
     float delta = GetFrameTime();
-    elapsed += delta;
 
-    camera.position.x = sinf(elapsed * 0.25f) * 2.0f;
-    camera.target.x = sinf(elapsed * 0.25f) * 0.4f;
+    if (!paused)
+    {
+        elapsed += delta;
 
-    UpdateFireworks(delta);
+        camera.position.x =
+            sinf(elapsed * 0.25f) * 2.0f;
+
+        camera.position.z =
+            15.0f + cosf(elapsed * 0.25f);
+
+        camera.target.x =
+            sinf(elapsed * 0.25f) * 0.3f;
+
+        UpdateFireworks(delta);
+    }
+
+    UpdateAudio();
 
     BeginDrawing();
 
-    ClearBackground(Color{ 5, 5, 20, 255 });
-
-    BeginMode3D(camera);
-
-    DrawStars();
-
-    DrawGrid(30, 1.0f);
-
-    DrawYear();
-
-    DrawFireworks();
-
-    EndMode3D();
-
-    DrawText(
-        "HAPPY NEW YEAR",
-        405, 570, 48, GOLD
+    ClearBackground(
+        Color{5, 5, 22, 255}
     );
 
-    DrawText(
-        "2027",
-        560, 630, 45, YELLOW
-    );
+    DrawCelebration();
 
-    DrawFPS(10, 10);
+    if (paused)
+    {
+        DrawRectangle(
+            0, 0, WIDTH, HEIGHT,
+            Fade(BLACK, 0.35f)
+        );
+
+        DrawCenteredText(
+            "PAUSED",
+            330,
+            55,
+            YELLOW
+        );
+
+        DrawCenteredText(
+            "Press SPACE or P to resume",
+            400,
+            22,
+            WHITE
+        );
+
+        DrawControls();
+    }
 
     EndDrawing();
+}
+
+// Release audio resources
+void ShutdownAudio()
+{
+    if (!audioDeviceReady)
+        return;
+
+    if (rocketSoundReady)
+    {
+        UnloadSound(rocketSound);
+    }
+
+    if (explosionSoundReady)
+    {
+        UnloadSound(explosionSound);
+    }
+
+    if (backgroundMusicReady)
+    {
+        UnloadMusicStream(backgroundMusic);
+    }
+
+    CloseAudioDevice();
 }
 
 int main()
@@ -296,7 +986,6 @@ int main()
 
 #if defined(PLATFORM_WEB)
 
-    // Browser controls the rendering loop.
     emscripten_set_main_loop(
         UpdateDrawFrame,
         0,
@@ -310,6 +999,7 @@ int main()
         UpdateDrawFrame();
     }
 
+    ShutdownAudio();
     CloseWindow();
 
 #endif

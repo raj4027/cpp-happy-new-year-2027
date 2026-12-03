@@ -50,12 +50,14 @@ if(EMSCRIPTEN)
     )
 
     target_link_options(
-        hny2027
+        hny2027 
         PRIVATE
         "-sUSE_GLFW=3"
         "-sASYNCIFY"
         "-sALLOW_MEMORY_GROWTH=1"
         "-sASSERTIONS=1"
-    )
+        "--preload-file"
+        "${CMAKE_SOURCE_DIR}/assets/audio@assets/audio"
+)
 
 endif()
