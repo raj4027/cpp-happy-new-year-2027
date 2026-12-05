@@ -62,8 +62,8 @@ pipeline {
                         variable: 'vercel-token'
                     ),
                     string(
-                        credentialsId: 'vercel-org-id',
-                        variable: 'tercel-team-id'
+                        credentialsId: 'vercel-team-id',
+                        variable: 'vercel-team-id'
                     ),
                     string(
                         credentialsId: 'vercel-project-id',
