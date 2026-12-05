@@ -58,7 +58,7 @@ pipeline {
             steps {
                 withCredentials([
                     string(
-                        credentialsId: 'vercel-token',
+                        credentialsId: 'vercel-token-id',
                         variable: 'vercel-token'
                     ),
                     string(
