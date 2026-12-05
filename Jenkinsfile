@@ -59,15 +59,15 @@ pipeline {
                 withCredentials([
                     string(
                         credentialsId: 'vercel-token-id',
-                        variable: 'vercel-token-id'
+                        variable: 'VERCEL_TOKEN'
                     ),
                     string(
                         credentialsId: 'vercel-team-id',
-                        variable: 'vercel-team-id'
+                        variable: 'VERCEL_TEAM_ID'
                     ),
                     string(
                         credentialsId: 'vercel-project-id',
-                        variable: 'vercel-project-id'
+                        variable: 'VERCEL_PROJECT_ID'
                     )
                 ]) {
                     sh '''
