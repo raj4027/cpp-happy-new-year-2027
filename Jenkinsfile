@@ -53,6 +53,35 @@ pipeline {
                 '''
             }
         }
+
+        stage('Deploy to Vercel') {
+            steps {
+                withCredentials([
+                    string(
+                        credentialsId: 'vercel-token',
+                        variable: 'vercel-token'
+                    ),
+                    string(
+                        credentialsId: 'vercel-org-id',
+                        variable: 'tercel-team-id'
+                    ),
+                    string(
+                        credentialsId: 'vercel-project-id',
+                        variable: 'vercel-project-id'
+                    )
+                ]) {
+                    sh '''
+                        set -eu
+                        set +x
+
+                        npx --yes vercel@68.6.0 deploy dist \
+                            --prod \
+                            --yes \
+                            --token="$VERCEL_TOKEN"
+                    '''
+                }
+            }
+        }
     }
 
     post {
@@ -61,12 +90,11 @@ pipeline {
         }
 
         success {
-            echo 'WebAssembly build completed successfully!'
+            echo 'WebAssembly build and Vercel deployment completed successfully!'
         }
 
         failure {
-            echo 'Build failed. Check the Jenkins console output.'
+            echo 'Pipeline failed. Check the Jenkins console output.'
         }
     }
 }
-
